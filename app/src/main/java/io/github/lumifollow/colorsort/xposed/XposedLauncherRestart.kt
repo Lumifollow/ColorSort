@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.Build
 import android.os.Handler
 import android.os.Process
 import androidx.core.content.ContextCompat
@@ -21,20 +20,10 @@ internal object XposedLauncherRestart {
     const val ACTION_RESTART_LAUNCHER = "io.github.lumifollow.colorsort.action.RESTART_LAUNCHER"
 
     /**
-     * 校验广播发送方是否为本模块 App（Android 14+ 提供 sentFromUid）。
-     * 低版本无法获取发送方 UID，保持兼容直接放行。
-     */
-    private fun isTrustedModuleSender(context: Context, receiver: BroadcastReceiver): Boolean {
-        if (Build.VERSION.SDK_INT < 34) return true
-        val uid = receiver.sentFromUid
-        if (uid <= 0) return false
-        val packages = runCatching { context.packageManager.getPackagesForUid(uid) }.getOrNull()
-        return packages?.contains(SnapshotContract.MODULE_PACKAGE) == true
-    }
-
-    /**
      * 注册注入状态探测器：收到模块 App 的 HOOK_PING 广播后立刻回 HOOK_PONG，
      * 附带模块版本与当前桌面版本，让 UI 能真实判断 hook 是否在 launcher 进程生效。
+     * 注意：这些接收器运行在系统桌面进程，ColorOS 上 BroadcastReceiver.sentFromUid
+     * 对动态注册接收器返回 -1，不能用来校验发送方；保持只接收定向到本桌面包的广播。
      */
     fun registerHookPing(
         context: Context,
@@ -43,7 +32,6 @@ internal object XposedLauncherRestart {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 if (intent.action != SnapshotContract.ACTION_HOOK_PING) return
-                if (!isTrustedModuleSender(ctx, this)) return
                 runCatching {
                     val launcherVersion = runCatching {
                         ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
@@ -86,7 +74,6 @@ internal object XposedLauncherRestart {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 if (intent.action != SnapshotContract.ACTION_REQUEST_CATEGORY_ORDER) return
-                if (!isTrustedModuleSender(ctx, this)) return
                 runCatching {
                     val order = orderProvider()
                     val json = org.json.JSONObject()
@@ -121,7 +108,6 @@ internal object XposedLauncherRestart {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 if (intent.action != ACTION_CONFIG_CHANGED) return
-                if (!isTrustedModuleSender(ctx, this)) return
                 runCatching {
                     log("config changed broadcast received")
                     onChanged()
@@ -147,7 +133,6 @@ internal object XposedLauncherRestart {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (intent.action != ACTION_RESTART_LAUNCHER) return
-                if (!isTrustedModuleSender(context, this)) return
                 log("restart launcher requested by module")
                 mainHandler.postDelayed(
                     {
