@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- 枚举已安装应用，用于在应用页勾选分类归属 -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <application
+        android:name=".DrawerApplication"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        tools:ignore="DataExtractionRules"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.ColorSort">
+
+        <!-- LSPosed 模块三件套 -->
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="ColorSort" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="102" />
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- hook 侧（launcher 进程）通过 ContentProvider 只读拉取抽屉配置（见 ConfigProvider 注释） -->
+        <provider
+            android:name=".ConfigProvider"
+            android:authorities="io.github.lumifollow.colorsort.config"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
+
+        <!-- hook 侧（com.android.launcher 进程）广播系统分类快照，这里接收并写入 drawer_config.xml -->
+        <receiver
+            android:name=".SystemCategorySnapshotReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
+            <intent-filter>
+                <action android:name="io.github.lumifollow.colorsort.action.SYSTEM_CATEGORY_SNAPSHOT" />
+            </intent-filter>
+        </receiver>
+    </application>
+
+</manifest>

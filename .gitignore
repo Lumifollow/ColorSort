@@ -1,0 +1,25 @@
+# Gradle / Kotlin
+.gradle/
+.kotlin/
+build/
+app/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Android Studio / IDE
+/.idea/
+*.iml
+*.ipr
+*.iws
+.DS_Store
+
+# 本机路径，不能提交
+local.properties
+
+# 构建产物与签名
+*.apk
+*.aab
+*.keystore
+*.jks
+captures/
+.externalNativeBuild/
+.cxx/
