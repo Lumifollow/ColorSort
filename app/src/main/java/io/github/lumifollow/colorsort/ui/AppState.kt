@@ -5,13 +5,11 @@ import android.content.Intent
 import io.github.lumifollow.colorsort.data.ConfigRepository
 import io.github.lumifollow.colorsort.data.DrawerConfig
 import io.github.lumifollow.colorsort.data.DrawerConfigCodec
-import io.github.lumifollow.colorsort.data.SystemCategorySnapshot
 import io.github.lumifollow.colorsort.model.CATEGORY_LABEL_SEPARATOR
 import io.github.lumifollow.colorsort.model.EditableCategory
 import io.github.lumifollow.colorsort.model.InstalledApp
 import io.github.lumifollow.colorsort.model.effectivePackages
 import io.github.lumifollow.colorsort.model.toDrawerConfig
-import io.github.lumifollow.colorsort.model.toEditableCategories
 
 /**
  * 桌面重启广播 action。
@@ -61,24 +59,16 @@ sealed interface SaveOutcome {
  * 把编辑态（[EditableCategory] 列表）折叠回 [DrawerConfig] 并落库。
  *
  * 校验失败不写盘，返回 [SaveOutcome.Invalid]；写盘结果由 [SaveOutcome.Written.ok] 判定。
+ * categoryOrder 为「记忆抽屉顺序」，随配置一起保存，备份/恢复时也走同一份 config_json。
  */
-fun ConfigRepository.saveEditable(categories: List<EditableCategory>): SaveOutcome {
-    val config = categories.toDrawerConfig()
+fun ConfigRepository.saveEditable(
+    categories: List<EditableCategory>,
+    categoryOrder: Map<String, Int> = emptyMap()
+): SaveOutcome {
+    val config = categories.toDrawerConfig(categoryOrder)
     validateConfig(config)?.let { return SaveOutcome.Invalid(it) }
     val r = saveConfig(config)
     return SaveOutcome.Written(ok = r.ok, version = r.version)
-}
-
-/**
- * 读取当前分类配置，转成可编辑模型。
- *
- * 系统快照里的 nativePackages 会一并带入，这样「未在配置里显式归类、
- * 但系统分类里已有归属」的应用也能在分类详情页看到。
- */
-fun ConfigRepository.loadEditableCategories(): List<EditableCategory> {
-    val config = config()
-    val snapshot = systemCategorySnapshot()
-    return config.toEditableCategories(snapshot.packagesByAlias)
 }
 
 /**
@@ -107,10 +97,6 @@ fun notifyConfigChanged(context: Context): Boolean = runCatching {
     )
     true
 }.getOrDefault(false)
-
-/** 系统快照为空时的兜底展示。 */
-fun SystemCategorySnapshot.summaryOrNull(): String? =
-    if (isEmpty) null else "系统快照：${categories.size} 个分类"
 
 /**
  * 自动归入 other 的新应用集合：开关关闭为空；开启时为 displayApps 中

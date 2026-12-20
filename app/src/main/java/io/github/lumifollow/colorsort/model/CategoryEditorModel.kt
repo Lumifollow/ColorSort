@@ -58,7 +58,8 @@ data class InstalledApp(
     val label: String,
     val packageName: String,
     val componentName: String,
-    val icon: Bitmap
+    /** 图标可延迟加载：首屏先展示列表与分类，图标在后台补齐。 */
+    val icon: Bitmap? = null
 )
 
 /** 将配置按「自定义分类在前 + 官方分类在后」展开为可编辑列表。 */
@@ -234,8 +235,10 @@ fun List<EditableCategory>.pruneEmptyCategories(
     }
 }
 
-/** trim 并清洗包名后转回 DrawerConfig。 */
-fun List<EditableCategory>.toDrawerConfig(): DrawerConfig {
+/** trim 并清洗包名后转回 DrawerConfig；categoryOrder 原样带入。 */
+fun List<EditableCategory>.toDrawerConfig(
+    categoryOrder: Map<String, Int> = emptyMap()
+): DrawerConfig {
     return DrawerConfig(
         categories = map {
             ColorSortRule(
@@ -243,7 +246,8 @@ fun List<EditableCategory>.toDrawerConfig(): DrawerConfig {
                 title = it.title.trim(),
                 packages = it.packages.map(String::trim).filter(String::isNotBlank).distinct()
             )
-        }
+        },
+        categoryOrder = categoryOrder
     )
 }
 

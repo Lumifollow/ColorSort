@@ -3,6 +3,7 @@ package io.github.lumifollow.colorsort
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.Log
 import io.github.lumifollow.colorsort.data.ConfigRepository
 import io.github.lumifollow.colorsort.data.SharedPreferencesPrefsSource
@@ -16,8 +17,13 @@ class SystemCategorySnapshotReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != SnapshotContract.ACTION_SYSTEM_CATEGORY_SNAPSHOT) return
+        if (!isFromLauncher(context)) return
 
         val json = intent.getStringExtra(SnapshotContract.EXTRA_SYSTEM_CATEGORY_JSON) ?: return
+        if (json.length > MAX_SNAPSHOT_CHARS) {
+            Log.w(TAG, "system category snapshot ignored: too large (${json.length})")
+            return
+        }
 
         runCatching {
             val appContext = context.applicationContext ?: context
@@ -35,7 +41,18 @@ class SystemCategorySnapshotReceiver : BroadcastReceiver() {
         }
     }
 
+    /** 仅接受系统桌面进程发来的快照；Android 14+ 可校验发送方 UID。 */
+    private fun isFromLauncher(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 34) return true
+        val uid = sentFromUid
+        if (uid <= 0) return false
+        val packages = runCatching { context.packageManager.getPackagesForUid(uid) }.getOrNull()
+        return packages?.contains(LAUNCHER_PACKAGE) == true
+    }
+
     private companion object {
         const val TAG = "ColorSort"
+        const val LAUNCHER_PACKAGE = "com.android.launcher"
+        const val MAX_SNAPSHOT_CHARS = 512_000
     }
 }

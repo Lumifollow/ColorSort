@@ -209,4 +209,34 @@ class DrawerConfigCodecTest {
     fun EMPTY_JSON可被自己解析且为空() {
         assertTrue(DrawerConfigCodec.decode(DrawerConfigCodec.EMPTY_JSON).config.isEmpty)
     }
+
+    @Test
+    fun 记忆的抽屉顺序随配置JSON往返且格式稳定() {
+        val original = DrawerConfig(
+            categories = listOf(ColorSortRule("tools", "工具", listOf("com.a.b"))),
+            categoryOrder = linkedMapOf("tools" to 2, "custom" to 0, "other" to 200)
+        )
+        val encoded = DrawerConfigCodec.encode(original, pretty = true)
+        assertTrue(encoded.contains("\"category_order\": {"))
+        assertTrue(encoded.contains("\"tools\": 2"))
+
+        val decoded = DrawerConfigCodec.decode(encoded)
+        assertTrue(decoded.report.lossless)
+        assertEquals(original.categoryOrder, decoded.config.categoryOrder)
+        assertEquals(original, decoded.config)
+        assertEquals(encoded, DrawerConfigCodec.encode(decoded.config, pretty = true))
+    }
+
+    @Test
+    fun category_order是已知根字段且非法项被忽略() {
+        val json = """
+            {
+              "categories": [{"alias":"tools","title":"工具","packages":[]}],
+              "category_order": {"tools": 1, "games": "2", "": 3, "bad": "x"}
+            }
+        """.trimIndent()
+        val result = DrawerConfigCodec.decode(json)
+        assertTrue(result.report.unknownRootKeys.isEmpty())
+        assertEquals(mapOf("tools" to 1, "games" to 2), result.config.categoryOrder)
+    }
 }

@@ -1,9 +1,10 @@
 package io.github.lumifollow.colorsort.model
 
-import android.content.ContentResolver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import androidx.core.graphics.drawable.toBitmap
 
 /** 命中 STK 包名或 SIM 工具包类标签时隐藏。 */
@@ -19,7 +20,7 @@ private fun isHiddenFromDrawerPicker(label: String, packageName: String): Boolea
 }
 
 /** 查询桌面 Launcher 入口，按标签排序返回可选应用；异常返回空列表。 */
-fun loadInstalledApps(context: Context): List<InstalledApp> {
+fun loadInstalledApps(context: Context, loadIcons: Boolean = true): List<InstalledApp> {
     val packageManager = context.packageManager
 
     return runCatching {
@@ -44,10 +45,16 @@ fun loadInstalledApps(context: Context): List<InstalledApp> {
                     label = label,
                     packageName = packageName,
                     componentName = "${activityInfo.packageName}/${activityInfo.name}",
-                    icon = resolveInfo.loadIcon(packageManager).toBitmap(
-                        width = 96,
-                        height = 96
-                    )
+                    icon = if (loadIcons) {
+                        runCatching {
+                            resolveInfo.loadIcon(packageManager).toBitmap(
+                                width = 96,
+                                height = 96
+                            )
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
                 )
             }
             .distinctBy { it.componentName }
@@ -64,7 +71,8 @@ fun loadInstalledApps(context: Context): List<InstalledApp> {
 fun loadAppsForPackages(
     context: Context,
     packageNames: Set<String>,
-    titleOverrides: Map<String, String>
+    titleOverrides: Map<String, String>,
+    loadIcons: Boolean = true
 ): List<InstalledApp> {
     if (packageNames.isEmpty()) {
         return emptyList()
@@ -89,14 +97,40 @@ fun loadAppsForPackages(
                 label = label,
                 packageName = packageName,
                 componentName = packageName,
-                icon = appInfo.loadIcon(packageManager).toBitmap(
-                    width = 96,
-                    height = 96
-                )
+                icon = if (loadIcons) {
+                    runCatching {
+                        appInfo.loadIcon(packageManager).toBitmap(
+                            width = 96,
+                            height = 96
+                        )
+                    }.getOrNull()
+                } else {
+                    null
+                }
             )
         }.getOrNull()
     }.sortedWith(
         compareBy<InstalledApp> { it.label.lowercase() }
             .thenBy { it.packageName }
     )
+}
+
+
+/** 为缺少图标的条目补齐 96px 图标（在 IO 线程调用）。 */
+fun loadMissingIcons(context: Context, apps: List<InstalledApp>): List<InstalledApp> {
+    val packageManager = context.packageManager
+    return apps.map { app ->
+        if (app.icon != null) app else app.copy(icon = loadAppIcon(packageManager, app))
+    }
+}
+
+private fun loadAppIcon(packageManager: PackageManager, app: InstalledApp): Bitmap? {
+    val component = ComponentName.unflattenFromString(app.componentName)
+    val drawable = runCatching {
+        if (component != null) packageManager.getActivityIcon(component)
+        else packageManager.getApplicationIcon(app.packageName)
+    }.getOrNull() ?: runCatching {
+        packageManager.getApplicationIcon(app.packageName)
+    }.getOrNull()
+    return runCatching { drawable?.toBitmap(width = 96, height = 96) }.getOrNull()
 }

@@ -12,10 +12,12 @@ package io.github.lumifollow.colorsort.data
  *  6. 解析异常                     -> EMPTY，错误计入 report。
  *
  * 编码：字段顺序固定 alias -> title -> packages，缩进 2 空格，UTF-8 原样输出。
+ * 根节点可选 category_order（alias -> 分类顺序值），非空时才输出，用于记忆抽屉分类顺序。
  */
 object DrawerConfigCodec {
 
     const val KEY_CATEGORIES = "categories"
+    const val KEY_CATEGORY_ORDER = "category_order"
     const val KEY_ALIAS = "alias"
     const val KEY_TITLE = "title"
     const val KEY_PACKAGES = "packages"
@@ -76,8 +78,17 @@ object DrawerConfigCodec {
 
         val categories = ArrayList<ColorSortRule>(categoryList.size)
         val droppedCategories = ArrayList<String>()
-        val unknownRootKeys = rootMap.keys.filter { it != KEY_CATEGORIES }
+        val unknownRootKeys = rootMap.keys.filter { it != KEY_CATEGORIES && it != KEY_CATEGORY_ORDER }
         val unknownCategoryKeys = LinkedHashSet<String>()
+        val categoryOrder = LinkedHashMap<String, Int>()
+        val rawOrder = Json.obj(rootMap[KEY_CATEGORY_ORDER])
+        rawOrder?.forEach { (key, value) ->
+            val alias = key.trim()
+            val order = Json.long(value)
+            if (alias.isNotEmpty() && order != null) {
+                categoryOrder[alias] = order.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+            }
+        }
         var droppedPackages = 0
         var malformedPackages = 0
         var nonObjectCategories = 0
@@ -122,7 +133,7 @@ object DrawerConfigCodec {
         }
 
         return DecodeResult(
-            config = DrawerConfig(categories),
+            config = DrawerConfig(categories, categoryOrder),
             report = ParseReport(
                 inputLength = json.length,
                 droppedCategories = droppedCategories,
@@ -148,6 +159,11 @@ object DrawerConfigCodec {
 
         val root = LinkedHashMap<String, Any?>()
         root[KEY_CATEGORIES] = categoryList
+        if (config.categoryOrder.isNotEmpty()) {
+            val orderMap = LinkedHashMap<String, Any?>()
+            config.categoryOrder.forEach { (alias, order) -> orderMap[alias] = order }
+            root[KEY_CATEGORY_ORDER] = orderMap
+        }
         return Json.write(root, pretty)
     }
 }

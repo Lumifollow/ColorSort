@@ -3,10 +3,11 @@ package io.github.lumifollow.colorsort.ui
 import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,16 +24,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -132,7 +139,19 @@ private fun AppShell(vm: DrawerViewModel, state: DrawerViewModel.UiState) {
         containerColor = pageColors.background,
         topBar = {
             LargeTopAppBar(
-                title = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    // 标题做先出后进的小淡入淡出，避免与内容同步交叉淡化时出现重影
+                    AnimatedContent(
+                        targetState = tab,
+                        transitionSpec = {
+                            fadeIn(tween(160, delayMillis = 100, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(90, easing = FastOutSlowInEasing))
+                        },
+                        label = "title_transition"
+                    ) { targetTab ->
+                        Text(targetTab.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                },
                 scrollBehavior = behavior,
                 dark = dark,
                 colors = CouiTopAppBarDefaults.colors(
@@ -187,60 +206,94 @@ private fun AppShell(vm: DrawerViewModel, state: DrawerViewModel.UiState) {
             }
         }
     ) { innerPadding ->
-        // 把栏位高度换算成滚动内容内部 padding，而不是裁剪正文视口
-        val contentPadding: PaddingValues = remember(behavior, innerPadding, density) {
-            behavior.state.contentPadding(innerPadding, density)
+        // 三页预先组合并常驻，切页只改 graphicsLayer 的 alpha/translationX，
+        // 不重建页面、不重复组合，参考 ColorOS 桌面翻页的卡片视差 + 淡入淡出。
+        val pageTransition = updateTransition(targetState = tab, label = "tab_strip")
+        var pagesReady by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            // 首帧之后再预组合另外两页，避免拖慢启动首帧
+            withFrameNanos { }
+            pagesReady = true
         }
-        // 参考 COUI 示例的页面转场：300ms FastOutSlowIn，96dp 水平位移 + 淡入
-        AnimatedContent(
-            targetState = tab,
-            modifier = Modifier.fillMaxSize(),
-            transitionSpec = {
-                val forward = targetState.ordinal > initialState.ordinal
-                val translationPx = with(density) { 96.dp.roundToPx() }
-                (slideInHorizontally(
-                    animationSpec = tween(300, easing = FastOutSlowInEasing)
-                ) { if (forward) translationPx else -translationPx } +
-                    fadeIn(tween(300, easing = FastOutSlowInEasing))) togetherWith
-                    slideOutHorizontally(
-                        animationSpec = tween(300, easing = FastOutSlowInEasing)
-                    ) { if (forward) -translationPx else translationPx }
-            },
-            label = "tab_content"
-        ) { targetTab ->
-            val targetBehavior: CouiTopAppBarScrollBehavior = when (targetTab) {
-                Tab.Overview -> overviewBehavior
-                Tab.Apps -> appsBehavior
-                Tab.Settings -> settingsBehavior
-            }
-            val pagePadding: PaddingValues = remember(targetBehavior, innerPadding, density) {
-                targetBehavior.state.contentPadding(innerPadding, density)
-            }
-            when (targetTab) {
-                Tab.Overview -> OverviewScreen(
-                    vm = vm,
-                    state = state,
-                    ui = overviewUi,
-                    scrollState = overviewScroll,
-                    contentPadding = pagePadding,
-                    onOpenCategory = { cat ->
-                        appsUi.openCategory(cat.alias, cat.title)
-                        tab = Tab.Apps
+        val parallaxPx = with(density) { 48.dp.toPx() }
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            Tab.entries.forEach { page ->
+                val shouldCompose = pagesReady || page == Tab.Overview || page == tab
+                if (shouldCompose) {
+                    val alpha by pageTransition.animateFloat(
+                        transitionSpec = {
+                            tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                        },
+                        label = "page_alpha_${page.name}"
+                    ) { target -> if (target == page) 1f else 0f }
+                    val shift by pageTransition.animateFloat(
+                        transitionSpec = {
+                            tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                        },
+                        label = "page_shift_${page.name}"
+                    ) { target ->
+                        when {
+                            target == page -> 0f
+                            page.ordinal < target.ordinal -> -1f
+                            else -> 1f
+                        }
                     }
-                )
-                Tab.Apps -> AppsScreen(
-                    vm = vm,
-                    state = state,
-                    ui = appsUi,
-                    listState = appsListState,
-                    contentPadding = pagePadding
-                )
-                Tab.Settings -> SettingsScreen(
-                    vm = vm,
-                    state = state,
-                    scrollState = settingsScroll,
-                    contentPadding = pagePadding
-                )
+                    val pageBehavior: CouiTopAppBarScrollBehavior = when (page) {
+                        Tab.Overview -> overviewBehavior
+                        Tab.Apps -> appsBehavior
+                        Tab.Settings -> settingsBehavior
+                    }
+                    val pagePadding: PaddingValues = remember(pageBehavior, innerPadding, density) {
+                        pageBehavior.state.contentPadding(innerPadding, density)
+                    }
+                    val active = page == tab
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (active) 1f else 0f)
+                            .graphicsLayer {
+                                this.alpha = alpha
+                                translationX = shift * parallaxPx
+                            }
+                            .then(if (active) Modifier else Modifier.clearAndSetSemantics {})
+                            // 占满整页的指针节点：上层页面拦截穿透，避免点击落到透明页面
+                            .pointerInput(page) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitPointerEvent()
+                                    }
+                                }
+                            }
+                    ) {
+                        when (page) {
+                            Tab.Overview -> OverviewScreen(
+                                vm = vm,
+                                state = state,
+                                ui = overviewUi,
+                                scrollState = overviewScroll,
+                                contentPadding = pagePadding,
+                                onOpenCategory = { cat ->
+                                    appsUi.openCategory(cat.alias, cat.title)
+                                    tab = Tab.Apps
+                                }
+                            )
+                            Tab.Apps -> AppsScreen(
+                                vm = vm,
+                                state = state,
+                                ui = appsUi,
+                                listState = appsListState,
+                                contentPadding = pagePadding
+                            )
+                            Tab.Settings -> SettingsScreen(
+                                vm = vm,
+                                state = state,
+                                scrollState = settingsScroll,
+                                contentPadding = pagePadding
+                            )
+                        }
+                    }
+                }
             }
         }
     }

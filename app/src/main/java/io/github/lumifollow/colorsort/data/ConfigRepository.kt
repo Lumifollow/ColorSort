@@ -139,6 +139,12 @@ class ConfigRepository(
         return SaveResult(committed, verified, readBackVersion)
     }
 
+    /** 仅更新「记忆抽屉顺序」，分类内容保持已落库配置不变（不保存未保存的编辑态）。 */
+    fun saveCategoryOrder(order: Map<String, Int>): SaveResult {
+        val current = config()
+        return saveConfig(current.copy(categoryOrder = order))
+    }
+
     /** 打开开关时若 baseline 为空，用当前已安装包名做一次快照。 */
     fun setAutoNewAppsToOther(
         enabled: Boolean,

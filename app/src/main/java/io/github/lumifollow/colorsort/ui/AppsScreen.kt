@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,7 +32,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -57,19 +58,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import com.itos.coui.backdrop.CouiBackdrop
 import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
-import com.itos.coui.button.Button
 import com.itos.coui.button.CouiButtonColors
 import com.itos.coui.button.CouiButtonDefaults
-import com.itos.coui.button.CouiButtonStyle
 import com.itos.coui.checkbox.Checkbox
 import com.itos.coui.chip.ChipTabRow
 import com.itos.coui.chip.CouiChipTabItem
-import com.itos.coui.dialog.CouiDialogAction
-import com.itos.coui.dialog.CouiDialogMaterial
-import com.itos.coui.dialog.InputDialog
 import com.itos.coui.effect.couiButtonFeedback
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.layout.CouiPageDefaults
@@ -90,7 +85,7 @@ import io.github.lumifollow.colorsort.model.effectivePackages
 import io.github.lumifollow.colorsort.model.explicitPackageToCategory
 
 /**
- * 应用页：已安装应用列表 + 搜索 + 按分类筛选 + 勾选归属 + 手动添加包名。
+ * 应用页：已安装应用列表 + 搜索 + 按分类筛选 + 勾选归属。
  *
  * 勾选语义：
  *  - 勾上 → 从所有分类移除该包名后追加到当前目标分类；
@@ -108,7 +103,6 @@ class AppsUiState {
     var selectedCategoryFilter by mutableStateOf<String?>(null)
     var query by mutableStateOf("")
     var searching by mutableStateOf(false)
-    var showManualDialog by mutableStateOf(false)
     var openCategoryTick by mutableIntStateOf(0)
 
     /** 从概览页分类跳转：选中目标分类与归属筛选，并清空搜索。 */
@@ -117,7 +111,6 @@ class AppsUiState {
         selectedCategoryFilter = title
         query = ""
         searching = false
-        showManualDialog = false
         openCategoryTick++
     }
 }
@@ -138,10 +131,19 @@ fun AppsScreen(
     val searching = ui.searching
     val selectedAlias = ui.selectedAlias
     val selectedCategoryFilter = ui.selectedCategoryFilter
-    val showManualDialog = ui.showManualDialog
     val dark = CouiTheme.isDark
     val colors = CouiPageDefaults.themeColors(dark)
     val categories = state.categories
+    val keyboard = LocalSoftwareKeyboardController.current
+    val closeSearch = {
+        ui.searching = false
+        ui.query = ""
+        keyboard?.hide()
+        Unit
+    }
+    BackHandler(searching, onBack = closeSearch)
+    // 搜索条件变化时回到列表顶部（与 COUI 示例搜索一致）
+    LaunchedEffect(query) { listState.scrollToItem(0) }
 
     // 目标分类：优先用户选择，否则第一个分类
     val target = categories.firstOrNull { it.alias == selectedAlias } ?: categories.firstOrNull()
@@ -282,7 +284,6 @@ fun AppsScreen(
     // COUI 官方搜索栏状态（受控：查询与展开由宿主持有）
     val searchState = rememberCouiSearchBarState(searching)
     val searchBackdrop = rememberCouiBackdrop()
-    val (dialogBackdrop, dialogMaterial) = rememberDrawerDialogMaterial()
 
     LazyColumn(
         state = listState,
@@ -295,7 +296,7 @@ fun AppsScreen(
             bottom = contentPadding.calculateBottomPadding() + CouiPageDefaults.groupSpacing
         )
     ) {
-        // 搜索栏 + 手动添加
+        // 搜索栏：COUI 搜索样式，占满整行
         item(key = "search_bar") {
             Box(Modifier.fillMaxWidth()) {
                 Box(
@@ -304,41 +305,22 @@ fun AppsScreen(
                         .couiBackdrop(searchBackdrop)
                         .background(colors.background)
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SearchBar(
-                        modifier = Modifier.weight(1f),
-                        state = searchState,
-                        query = query,
-                        onQueryChange = { ui.query = it },
-                        onExpandedChange = { expanded ->
-                            ui.searching = expanded
-                            if (!expanded) ui.query = ""
-                        },
-                        placeholder = "搜索应用名称或包名",
-                        cancelText = "取消",
-                        clearDescription = "清空搜索",
-                        dark = dark,
-                        backdrop = searchBackdrop
-                    )
-                    if (!searching) {
-                        Spacer(Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                if (target == null) {
-                                    vm.postMessage("请先新建分类")
-                                } else {
-                                    ui.showManualDialog = true
-                                }
-                            },
-                            style = CouiButtonStyle.Secondary
-                        ) { CouiButtonText("手动添加") }
-                    }
-                }
+                SearchBar(
+                    modifier = Modifier.padding(vertical = 6.dp),
+                    state = searchState,
+                    query = query,
+                    onQueryChange = { ui.query = it },
+                    onExpandedChange = { expanded ->
+                        ui.searching = expanded
+                        if (!expanded) ui.query = ""
+                    },
+                    onSearch = { keyboard?.hide() },
+                    placeholder = "搜索应用名称或包名",
+                    cancelText = "取消",
+                    clearDescription = "清空搜索",
+                    dark = dark,
+                    backdrop = searchBackdrop
+                )
             }
         }
 
@@ -435,27 +417,6 @@ fun AppsScreen(
                 }
             )
         }
-    }
-
-    if (showManualDialog) {
-        ManualPackageDialog(
-            targetTitle = target?.title ?: "",
-            material = dialogMaterial,
-            backdrop = dialogBackdrop,
-            onDismiss = { ui.showManualDialog = false },
-            onConfirm = { pkg ->
-                val alias = target?.alias
-                val catIndex = if (alias != null) {
-                    vm.editing.indexOfFirst { it.alias == alias }
-                } else -1
-                if (catIndex >= 0) {
-                    vm.editing.assignPackageToCategory(catIndex, pkg)
-                    vm.publishEditing()
-                    vm.refreshInstalledApps()
-                }
-                ui.showManualDialog = false
-            }
-        )
     }
 }
 
@@ -562,38 +523,6 @@ private fun ButtonChip(
 }
 
 @Composable
-private fun ManualPackageDialog(
-    targetTitle: String,
-    material: CouiDialogMaterial?,
-    backdrop: CouiBackdrop?,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
-) {
-    val dark = CouiTheme.isDark
-    val draft = rememberTextFieldState()
-    val packageName = draft.text.toString().trim()
-
-    InputDialog(
-        state = draft,
-        onDismissRequest = onDismiss,
-        confirmAction = CouiDialogAction(
-            text = "加入",
-            onClick = { if (packageName.isNotEmpty()) onConfirm(packageName) },
-            enabled = packageName.isNotEmpty(),
-            style = CouiButtonStyle.Primary
-        ),
-        dismissAction = CouiDialogAction("取消", onDismiss),
-        dark = dark,
-        accent = CouiTheme.colorSchemeFor(dark).accent,
-        title = "手动添加包名",
-        message = "加入目标分类：$targetTitle",
-        placeholder = "例如：com.example.app",
-        material = material,
-        backdrop = backdrop
-    )
-}
-
-@Composable
 private fun AppRow(
     app: InstalledApp,
     checked: Boolean,
@@ -644,13 +573,25 @@ private fun AppRow(
                     .semantics { contentDescription = "${app.label}，${app.packageName}" },
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Image(
-                    bitmap = remember(app.componentName) { app.icon.asImageBitmap() },
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CouiShape(12.dp, 2f))
-                )
+                val iconBitmap = remember(app.componentName, app.icon) {
+                    app.icon?.asImageBitmap()
+                }
+                if (iconBitmap != null) {
+                    Image(
+                        bitmap = iconBitmap,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CouiShape(12.dp, 2f))
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CouiShape(12.dp, 2f))
+                            .background(colors.summary.copy(alpha = 0.12f))
+                    )
+                }
                 Column(modifier = Modifier.weight(1f).padding(start = 14.dp)) {
                     CouiText(
                         text = app.label,

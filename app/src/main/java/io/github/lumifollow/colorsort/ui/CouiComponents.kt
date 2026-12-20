@@ -2,12 +2,8 @@ package io.github.lumifollow.colorsort.ui
 
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
@@ -204,23 +200,8 @@ fun DrawerEmptyHint(text: String) {
     )
 }
 
-/** 紧凑行间距辅助。 */
-@Composable
-fun DrawerSpacer(height: androidx.compose.ui.unit.Dp) {
-    Spacer(Modifier.height(height))
-}
-
-/** 行右侧小按钮文字样式的占位（保留给其它页面复用）。 */
-@Composable
-fun DrawerSectionGap() {
-    Spacer(Modifier.width(0.dp))
-}
-
 /** 对话框内容里显式补一套与页面一致的动态主题（Dialog 独立窗口场景兜底）。 */
 @Composable
 fun DrawerDialogContent(content: @Composable () -> Unit) {
     DrawerTheme(dark = CouiTheme.isDark) { content() }
 }
-
-/** 常用内边距。 */
-val DrawerGroupContentPadding = PaddingValues(horizontal = CouiPageDefaults.rowPadding, vertical = CouiPageDefaults.contentPadding)

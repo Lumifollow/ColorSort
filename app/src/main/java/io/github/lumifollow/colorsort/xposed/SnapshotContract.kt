@@ -25,4 +25,14 @@ object SnapshotContract {
     const val EXTRA_HOOK_VERSION = "hook_version"
     const val EXTRA_LAUNCHER_VERSION = "launcher_version"
     const val EXTRA_TIMESTAMP = "timestamp"
+
+    /** 模块 App -> launcher hook：请求当前抽屉分类顺序（alias -> order 的 JSON 对象）。 */
+    const val ACTION_REQUEST_CATEGORY_ORDER =
+        "io.github.lumifollow.colorsort.action.REQUEST_CATEGORY_ORDER"
+
+    /** launcher hook -> 模块 App：返回当前抽屉分类顺序。 */
+    const val ACTION_CATEGORY_ORDER_REPLY =
+        "io.github.lumifollow.colorsort.action.CATEGORY_ORDER_REPLY"
+
+    const val EXTRA_CATEGORY_ORDER_JSON = "category_order_json"
 }

@@ -64,8 +64,10 @@ object RemotePrefsExporter {
         val target = remoteFile(context)
         val dir = target.parentFile ?: return false
 
-        // 1) 直接写：仅在 lspd 目录已存在且当前 uid 有写权限时成立
+        // 1) 直接写：先尝试创建模块目录（/data/adb/lspd/modules/0 为 777），
+        // 成功且当前 uid 有写权限时即可落盘，无需依赖 root 授权。
         val direct = runCatching {
+            if (!dir.exists()) dir.mkdirs()
             if (!dir.exists()) return@runCatching false
             target.writeText(text, Charsets.UTF_8)
             target.length() > 0

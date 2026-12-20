@@ -21,6 +21,7 @@ import io.github.lumifollow.colorsort.model.InstalledApp
 import io.github.lumifollow.colorsort.model.explicitPackageToCategory
 import io.github.lumifollow.colorsort.model.loadAppsForPackages
 import io.github.lumifollow.colorsort.model.loadInstalledApps
+import io.github.lumifollow.colorsort.model.loadMissingIcons
 import io.github.lumifollow.colorsort.model.pruneEmptyCategories
 import io.github.lumifollow.colorsort.model.toDrawerConfig
 import io.github.lumifollow.colorsort.model.toEditableCategories
@@ -66,6 +67,8 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
         val autoNewAppsToOther: Boolean = false,
         val hideEmptySystemCategories: Boolean = false,
         val debugLogEnabled: Boolean = false,
+        /** 已记忆的抽屉分类顺序（alias -> order）；空表示未记忆，沿用桌面自身顺序。 */
+        val categoryOrder: Map<String, Int> = emptyMap(),
         val configJson: String = "",
         /** null = 正在检测，true = 桌面进程已响应探测，false = 未响应。 */
         val hookInjected: Boolean? = null,
@@ -94,7 +97,7 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
             val loaded = withContext(Dispatchers.IO) {
                 runCatching {
                     val app = getApplication<Application>()
-                    val apps = loadInstalledApps(app)
+                    val apps = loadInstalledApps(app, loadIcons = false)
                     val config = repository.config()
                     val snapshot = repository.systemCategorySnapshot()
                     val baseline = repository.baselinePackages()
@@ -104,7 +107,8 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
                         context = app,
                         apps = apps,
                         categories = editable,
-                        titles = snapshot.appTitles
+                        titles = snapshot.appTitles,
+                        loadIcons = false
                     )
                     Loaded(
                         apps = apps,
@@ -115,6 +119,7 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
                         autoOther = autoOther,
                         hideEmpty = repository.hideEmptySystemCategories(),
                         debugLog = repository.debugLogEnabled(),
+                        categoryOrder = config.categoryOrder,
                         json = DrawerConfigCodec.encode(config, pretty = true),
                         hookCount = 0
                     ).also {
@@ -123,10 +128,10 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
-            val probe = probeHookStatus()
             loaded.onSuccess { l ->
                 editing.clear()
                 editing.addAll(l.editable)
+                // 先展示配置与列表，再异步探测 Hook 状态，避免探测超时拖慢首屏
                 _state.value = _state.value.copy(
                     loading = false,
                     installedApps = l.apps,
@@ -138,12 +143,23 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
                     autoNewAppsToOther = l.autoOther,
                     hideEmptySystemCategories = l.hideEmpty,
                     debugLogEnabled = l.debugLog,
+                    categoryOrder = l.categoryOrder,
                     configJson = l.json,
-                    hookCount = if (probe.injected) 1 else 0,
-                    hookInjected = probe.injected,
-                    desktopVersion = probe.launcherVersion,
-                    hookVersion = probe.hookVersion
+                    hookCount = 0,
+                    hookInjected = null,
+                    desktopVersion = "",
+                    hookVersion = ""
                 )
+                launch {
+                    val probe = probeHookStatus()
+                    _state.value = _state.value.copy(
+                        hookCount = if (probe.injected) 1 else 0,
+                        hookInjected = probe.injected,
+                        desktopVersion = probe.launcherVersion,
+                        hookVersion = probe.hookVersion
+                    )
+                }
+                fillIconsAsync(getApplication(), l.displayApps)
             }.onFailure { t ->
                 _state.value = _state.value.copy(
                     loading = false,
@@ -161,13 +177,14 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val app = getApplication<Application>()
-                    val apps = loadInstalledApps(app)
+                    val apps = loadInstalledApps(app, loadIcons = false)
                     val baseline = repository.baselinePackages()
                     val display = buildDisplayApps(
                         context = app,
                         apps = apps,
                         categories = categoriesSnapshot,
-                        titles = snapshot.appTitles
+                        titles = snapshot.appTitles,
+                        loadIcons = false
                     )
                     InstalledAppsSnapshot(apps, display, baseline)
                 }
@@ -178,7 +195,27 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
                     displayApps = p.displayApps,
                     baselinePackages = p.baselinePackages
                 )
+                fillIconsAsync(getApplication(), p.displayApps)
             }
+        }
+    }
+
+    /** 后台补齐应用图标，完成后仅替换仍缺图标的条目，避免首屏等待图标加载。 */
+    private fun fillIconsAsync(app: Application, apps: List<InstalledApp>) {
+        if (apps.isEmpty() || apps.all { it.icon != null }) return
+        viewModelScope.launch {
+            val withIcons = withContext(Dispatchers.IO) {
+                runCatching { loadMissingIcons(app, apps) }.getOrNull()
+            } ?: return@launch
+            val iconByComponent = withIcons.associate { it.componentName to it.icon }
+            val cur = _state.value
+            val installed = cur.installedApps.map { item ->
+                if (item.icon != null) item else item.copy(icon = iconByComponent[item.componentName])
+            }
+            val display = cur.displayApps.map { item ->
+                if (item.icon != null) item else item.copy(icon = iconByComponent[item.componentName])
+            }
+            _state.value = cur.copy(installedApps = installed, displayApps = display)
         }
     }
 
@@ -191,7 +228,8 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
         context: android.content.Context,
         apps: List<InstalledApp>,
         categories: List<EditableCategory>,
-        titles: Map<String, String>
+        titles: Map<String, String>,
+        loadIcons: Boolean = true
     ): List<InstalledApp> {
         val installedPackageNames = apps.map { it.packageName }.toSet()
         val referencedPackageNames = categories
@@ -199,7 +237,7 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
             .toSet()
         val missingPackages = referencedPackageNames - installedPackageNames
 
-        return (apps + loadAppsForPackages(context, missingPackages, titles))
+        return (apps + loadAppsForPackages(context, missingPackages, titles, loadIcons))
             .distinctBy { it.componentName }
             .sortedWith(
                 compareBy<InstalledApp> { it.label.lowercase() }
@@ -273,6 +311,8 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val HOOK_PROBE_TIMEOUT_MS = 1500L
+        const val CATEGORY_ORDER_QUERY_TIMEOUT_MS = 1500L
+        const val MAX_IMPORT_CHARS = 2_000_000
     }
 
     /** 最近一次导入时被自动清理掉的 0 应用分类数量（供导入后的提示文案复用）。 */
@@ -282,7 +322,9 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
     fun saveAndRestart(restart: Boolean = true, successNote: String? = null) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { repository.saveEditable(editing.toList()) }
+                runCatching {
+                    repository.saveEditable(editing.toList(), _state.value.categoryOrder)
+                }
             }
             result.onSuccess { outcome ->
                 when (outcome) {
@@ -427,6 +469,7 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
         )
         sb.appendLine("分类数: ${s.categories.size}（已保存 ${s.savedCategories.size}）")
         sb.appendLine("应用数: ${s.displayApps.size}")
+        sb.appendLine("已记忆抽屉顺序: ${s.categoryOrder.size} 个分类")
         sb.appendLine(
             "开关: autoNewAppsToOther=${s.autoNewAppsToOther}, " +
                 "hideEmptySystemCategories=${s.hideEmptySystemCategories}, " +
@@ -435,7 +478,10 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
         sb.appendLine()
         sb.appendLine("==== config_json ====")
         val json = runCatching {
-            DrawerConfigCodec.encode(editing.toList().toDrawerConfig(), pretty = true)
+            DrawerConfigCodec.encode(
+                editing.toList().toDrawerConfig(categoryOrder = s.categoryOrder),
+                pretty = true
+            )
         }.getOrElse { s.configJson }
         sb.appendLine(json.ifBlank { "（空）" })
         sb.appendLine()
@@ -499,6 +545,7 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = state.copy(
             categories = restored,
             savedCategories = restored,
+            categoryOrder = cfg.categoryOrder,
             message = if (lastImportRemoved > 0) {
                 "已恢复备份并自动清理 $lastImportRemoved 个 0 应用分类，保存并重启后生效"
             } else {
@@ -569,7 +616,17 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching {
                     val input = getApplication<Application>().contentResolver.openInputStream(uri)
                         ?: error("open input stream failed")
-                    input.bufferedReader(Charsets.UTF_8).use { reader -> reader.readText() }
+                    input.bufferedReader(Charsets.UTF_8).use { reader ->
+                        val out = StringBuilder()
+                        val buffer = CharArray(8192)
+                        while (true) {
+                            val read = reader.read(buffer)
+                            if (read < 0) break
+                            if (out.length + read > MAX_IMPORT_CHARS) return@use null
+                            out.append(buffer, 0, read)
+                        }
+                        out.toString()
+                    }
                 }.getOrNull()
             }
             if (json == null || !applyImportedJson(json)) {
@@ -604,8 +661,142 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(
             categories = editing.toList(),
             savedCategories = emptyList(),
+            categoryOrder = emptyMap(),
             message = "已恢复默认，保存并重启后生效"
         )
+    }
+
+    /** 当前编辑态 + 已记忆顺序的备份 JSON（备份配置入口使用）。 */
+    fun buildBackupJson(): String = DrawerConfigCodec.encode(
+        editing.toList().toDrawerConfig(categoryOrder = _state.value.categoryOrder),
+        pretty = true
+    )
+
+    /**
+     * 记忆当前抽屉分类顺序：向 launcher hook 请求当前显示顺序，写入 config_json 的 category_order。
+     * hook 不可用时退回系统分类快照中的分类顺序。
+     */
+    fun rememberCategoryOrder() {
+        viewModelScope.launch {
+            val order = withContext(Dispatchers.IO) {
+                val fromHook = runCatching { queryHookCategoryOrder() }.getOrNull()
+                fromHook?.takeIf { it.isNotEmpty() } ?: snapshotCategoryOrder()
+            }
+            if (order.isEmpty()) {
+                postMessage("未获取到当前抽屉顺序，请先打开一次抽屉并重启桌面后重试")
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val save = repository.saveCategoryOrder(order)
+                    if (save.ok) {
+                        // 先把最新 prefs 快照推到 lspd 远程文件，保证下次桌面重启能读到
+                        RemotePrefsExporter.exportBlocking(getApplication())
+                    }
+                    save
+                }
+            }
+            result.onSuccess { save ->
+                if (!save.ok) {
+                    postMessage("抽屉顺序写入验证失败")
+                    return@onSuccess
+                }
+                notifyConfigChanged(getApplication())
+                RemotePrefsExporter.exportAsync(getApplication())
+                _state.value = _state.value.copy(
+                    categoryOrder = order,
+                    message = "已记忆当前抽屉顺序（${order.size} 个分类），重启桌面后沿用此顺序"
+                )
+                refreshConfigJson()
+            }.onFailure { t ->
+                postMessage("记忆抽屉顺序失败：${t.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /** 清除已记忆的抽屉顺序，回到使用桌面自身顺序。 */
+    fun clearCategoryOrder() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val save = repository.saveCategoryOrder(emptyMap())
+                    if (save.ok) {
+                        RemotePrefsExporter.exportBlocking(getApplication())
+                    }
+                    save
+                }
+            }
+            result.onSuccess { save ->
+                if (!save.ok) {
+                    postMessage("清除抽屉顺序失败")
+                    return@onSuccess
+                }
+                notifyConfigChanged(getApplication())
+                RemotePrefsExporter.exportAsync(getApplication())
+                _state.value = _state.value.copy(
+                    categoryOrder = emptyMap(),
+                    message = "已清除抽屉顺序记忆，重启桌面后使用桌面自身顺序"
+                )
+                refreshConfigJson()
+            }.onFailure { t ->
+                postMessage("清除抽屉顺序失败：${t.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /** 向 launcher hook 请求当前抽屉分类顺序（alias -> order），超时返回 null。 */
+    private suspend fun queryHookCategoryOrder(): Map<String, Int>? {
+        val app = getApplication<Application>()
+        val reply = CompletableDeferred<Map<String, Int>>()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != SnapshotContract.ACTION_CATEGORY_ORDER_REPLY) return
+                val json = intent.getStringExtra(SnapshotContract.EXTRA_CATEGORY_ORDER_JSON) ?: return
+                val parsed = parseCategoryOrderJson(json) ?: return
+                if (parsed.isNotEmpty() && !reply.isCompleted) reply.complete(parsed)
+            }
+        }
+        val filter = IntentFilter(SnapshotContract.ACTION_CATEGORY_ORDER_REPLY)
+        val registered = runCatching {
+            ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            true
+        }.getOrDefault(false)
+        if (!registered) return null
+        return try {
+            runCatching {
+                app.sendBroadcast(
+                    Intent(SnapshotContract.ACTION_REQUEST_CATEGORY_ORDER).setPackage(LAUNCHER_PACKAGE)
+                )
+            }
+            withTimeoutOrNull(CATEGORY_ORDER_QUERY_TIMEOUT_MS) { reply.await() }
+        } finally {
+            runCatching { app.unregisterReceiver(receiver) }
+        }
+    }
+
+    private fun parseCategoryOrderJson(json: String): Map<String, Int>? = runCatching {
+        val obj = org.json.JSONObject(json)
+        val map = LinkedHashMap<String, Int>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val alias = keys.next().trim()
+            if (alias.isNotEmpty()) {
+                map[alias] = obj.getInt(alias)
+            }
+        }
+        map
+    }.getOrNull()
+
+    /** hook 无应答时的兜底：按最近一次系统分类快照中的分类先后顺序生成顺序表。 */
+    private fun snapshotCategoryOrder(): Map<String, Int> {
+        val aliases = _state.value.snapshot.categories
+            .map { it.alias.trim() }
+            .filter { it.isNotEmpty() && it != "suggestion" }
+            .distinct()
+        if (aliases.isEmpty()) return emptyMap()
+        return LinkedHashMap<String, Int>().apply {
+            aliases.forEachIndexed { index, alias -> put(alias, index) }
+        }
     }
 
     private data class Loaded(
@@ -617,6 +808,7 @@ class DrawerViewModel(app: Application) : AndroidViewModel(app) {
         val autoOther: Boolean,
         val hideEmpty: Boolean,
         val debugLog: Boolean,
+        val categoryOrder: Map<String, Int>,
         val json: String,
         val hookCount: Int
     )

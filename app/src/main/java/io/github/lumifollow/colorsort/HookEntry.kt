@@ -47,6 +47,7 @@ class HookEntry : XposedModule() {
     private var restartReceiverRegistered = false
     private var hookPingReceiverRegistered = false
     private var configChangedReceiverRegistered = false
+    private var categoryOrderReceiverRegistered = false
 
     /** 已安装的 Hook 数量（自检用）。 */
     @Volatile
@@ -55,6 +56,10 @@ class HookEntry : XposedModule() {
     /** 最近一次捕获的原生拖拽顺序（alias -> categoryFolderOrder）。 */
     @Volatile
     private var latestNativeOrderMap: Map<String, Int>? = null
+
+    /** 最近一次分类页构建后的分类显示顺序（仅 categoryFolder 项，alias 列表）。 */
+    @Volatile
+    private var latestCategorySequence: List<String> = emptyList()
 
     private val officialCategoryAliases = setOf(
         "suggestion",
@@ -127,6 +132,9 @@ class HookEntry : XposedModule() {
 
         runCatching { hookGetCategoryTitle(classLoader) }
             .onFailure { logError("hookGetCategoryTitle failed", it) }
+
+        runCatching { hookCategoryFolderOrder(classLoader) }
+            .onFailure { logError("hookCategoryFolderOrder failed", it) }
 
         runCatching { hookCategoryBuildByNativeOrder(classLoader) }
             .onFailure { logError("hookCategoryBuildByNativeOrder failed", it) }
@@ -259,6 +267,46 @@ class HookEntry : XposedModule() {
     }
 
     // ------------------------------------------------------------------
+    // Hook #2.5：AppCategoryType.getCategoryFolderOrder(String) —— 分类排序键
+    // ------------------------------------------------------------------
+
+    /**
+     * 新版桌面（实测 17.5.5）在 AlphabeticalAppsList.updateAdapterItems 里
+     * 按 CategoryAdapterItem.categoryFolderOrder（构造时取自本方法）再按 enumType 排序分类。
+     * 只要配置里已有「记忆的抽屉顺序」，这里直接返回记忆值，桌面自身顺序数据不再影响结果；
+     * 未记忆的分类继续走原方法（桌面本地顺序 / 200）。
+     */
+    private fun hookCategoryFolderOrder(classLoader: ClassLoader) {
+        runCatching {
+            val clazz = findClass(
+                "com.android.launcher3.allapps.appcategory.AppCategoryType",
+                classLoader
+            )
+            val method = findMethodsByName(clazz, "getCategoryFolderOrder").firstOrNull {
+                it.parameterCount == 1 && it.parameterTypes[0] == String::class.java
+            } ?: run {
+                log("hookCategoryFolderOrder: getCategoryFolderOrder(String) not found, skip")
+                return
+            }
+
+            hook(method, object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val original = chain.proceed()
+                    return runCatching {
+                        val alias = chain.args.getOrNull(0) as? String
+                            ?: return@runCatching original
+                        val remembered = getConfig().categoryOrder[alias]
+                        if (remembered != null) remembered else original
+                    }.getOrElse { original }
+                }
+            })
+
+            hookedCount++
+            logAlways("hook getCategoryFolderOrder success")
+        }.onFailure { logError("hookCategoryFolderOrder failed", it) }
+    }
+
+    // ------------------------------------------------------------------
     // Hook #3：AlphabeticalAppsList.updateAdapterItems —— 分类构建 + 原生顺序 + 快照
     // ------------------------------------------------------------------
 
@@ -279,6 +327,8 @@ class HookEntry : XposedModule() {
                 log("hookCategoryBuildByNativeOrder: updateAdapterItems not found, skip")
                 return
             }
+
+            val nativeTitleComparator = buildNativeTitleComparator(classLoader)
 
             /*
              * 分类项可能持有 mApps 的子列表。不能在构建后 clear/addAll 原列表，
@@ -307,12 +357,18 @@ class HookEntry : XposedModule() {
                                 val categoryApps = ArrayList(apps)
 
                                 val config = getConfig()
-                                val orderMap = getCurrentNativeOrderMap()
+                                val rememberedOrder = config.categoryOrder
+                                val orderMap = if (rememberedOrder.isNotEmpty()) {
+                                    rememberedOrder
+                                } else {
+                                    getCurrentNativeOrderMap()
+                                }
 
                                 sortAppsForCategoryBuild(
                                     apps = categoryApps,
                                     orderMap = orderMap,
-                                    config = config
+                                    config = config,
+                                    nativeTitleComparator = nativeTitleComparator
                                 )
                                 appsField.set(thisObject, categoryApps)
                                 originalApps = apps
@@ -321,7 +377,8 @@ class HookEntry : XposedModule() {
                                     val categorySequence = categoryApps
                                         .mapNotNull { getEffectiveCategoryAlias(it, config) }
                                         .distinct()
-                                    log("category build sequence=$categorySequence, orderMap=$orderMap")
+                                    val orderSource = if (rememberedOrder.isNotEmpty()) "remembered" else "native"
+                                    log("category build sequence=$categorySequence, orderSource=$orderSource, orderMap=$orderMap")
                                 }
                             }.onFailure { logError("updateAdapterItems before failed", it) }
 
@@ -340,6 +397,10 @@ class HookEntry : XposedModule() {
                                     categoryItemsField?.get(thisObject) as? List<*>
                                 }.getOrNull()
                                 if (!categoryItems.isNullOrEmpty()) {
+                                    val sequence = extractCategorySequence(categoryItems)
+                                    if (sequence.isNotEmpty()) {
+                                        latestCategorySequence = sequence
+                                    }
                                     @Suppress("UNCHECKED_CAST")
                                     updateNativeCategorySnapshotFromItems(categoryItems as List<Any>)
                                 }
@@ -382,6 +443,10 @@ class HookEntry : XposedModule() {
                                     latestNativeOrderMap = captured
                                     log("captured native drag order=$captured")
                                 }
+                                val sequence = extractCategorySequence(items)
+                                if (sequence.isNotEmpty()) {
+                                    latestCategorySequence = sequence
+                                }
                             }.onFailure { logError("saveItemsOrder capture failed", it) }
                             return result
                         }
@@ -394,7 +459,10 @@ class HookEntry : XposedModule() {
                     hook(method, object : XposedInterface.Hooker {
                         override fun intercept(chain: XposedInterface.Chain): Any? {
                             val result = chain.proceed()
-                            runCatching { latestNativeOrderMap = null }
+                            runCatching {
+                                latestNativeOrderMap = null
+                                latestCategorySequence = emptyList()
+                            }
                             return result
                         }
                     })
@@ -407,42 +475,63 @@ class HookEntry : XposedModule() {
     }
 
     /**
-     * 按配置重排 apps 副本：每个 app 分到所属 alias 的序号，再按序号稳定排序。
-     * 排序规则：原生拖拽序号优先 → 配置里自定义分类的序号 → 200。
+     * 按系统桌面的分类顺序重排 apps 副本：每个 app 分到所属 alias 的序号，再按序号排序。
+     * 排序规则：严格沿用桌面保存的 categoryFolderOrder（即 AppCategoryType.getCategoryFolderOrder），
+     * 缺失时与系统一致按 200 处理；模块配置的分类列表顺序不参与排序。
+     * 顺序值相同的分类再使用系统桌面自己的应用名称比较器（AppNameComparator.compareInternal）决胜，
+     * 与桌面 AppNameComparator.CATEGORY_COMPARATOR 的「分类顺序 + 标题顺序」一致，
+     * 避免并列（如 200）的分类在重启桌面后先后顺序漂移。
      */
     private fun sortAppsForCategoryBuild(
         apps: MutableList<Any>,
         orderMap: Map<String, Int>,
-        config: DrawerConfig
+        config: DrawerConfig,
+        nativeTitleComparator: Comparator<Any>?
     ) {
         if (apps.size < 2) return
 
-        val normalOrders = orderMap.values.filter { it in 0 until 200 }
-        val maxNormalOrder = normalOrders.maxOrNull() ?: 0
-        val configuredAliasOrder = config.categories
-            .map { it.alias }
-            .distinct()
-            .withIndex()
-            .associate { (index, alias) -> alias to index }
         val orderCache = IdentityHashMap<Any, Int>(apps.size)
 
         apps.forEach { appInfo ->
             val alias = getEffectiveCategoryAlias(appInfo, config)
-            orderCache[appInfo] = resolveCategoryOrder(
-                alias = alias,
-                orderMap = orderMap,
-                configuredAliasOrder = configuredAliasOrder,
-                maxNormalOrder = maxNormalOrder
-            )
+            orderCache[appInfo] = resolveCategoryOrder(alias, orderMap)
         }
 
-        // List.sortWith 在 Android/Java 中是稳定排序：同一分类的应用保持原始相对顺序。
         apps.sortWith { first, second ->
             val firstOrder = orderCache[first] ?: Int.MAX_VALUE
             val secondOrder = orderCache[second] ?: Int.MAX_VALUE
-            firstOrder.compareTo(secondOrder)
+            if (firstOrder != secondOrder) {
+                firstOrder.compareTo(secondOrder)
+            } else {
+                // 与原生 CATEGORY_COMPARATOR 一致：分类序号相同再按系统标题比较器排序；
+                // 比较器不可用时返回 0，依赖稳定排序保持原相对顺序。
+                runCatching {
+                    nativeTitleComparator?.compare(first, second) ?: 0
+                }.getOrDefault(0)
+            }
         }
     }
+
+    /**
+     * 反射取出系统桌面 AppNameComparator.CATEGORY_COMPARATOR 的 compareInternal 方法，
+     * 用来复现原生应用名称（含中文、字母、数字）比较规则，但不比较分类字段。
+     */
+    private fun buildNativeTitleComparator(classLoader: ClassLoader): Comparator<Any>? = runCatching {
+        val comparatorClass = findClass("com.oplus.basecommon.sort.AppNameComparator", classLoader)
+        val orderInfoClass = findClass("com.oplus.basecommon.sort.AppNameComparator\$IAppOrderInfo", classLoader)
+        val categoryComparator = comparatorClass.getField("CATEGORY_COMPARATOR").get(null)
+        val compareInternal = comparatorClass.getDeclaredMethod(
+            "compareInternal",
+            orderInfoClass,
+            orderInfoClass
+        )
+        compareInternal.isAccessible = true
+        Comparator<Any> { first, second ->
+            compareInternal.invoke(categoryComparator, first, second) as Int
+        }
+    }.onFailure {
+        logError("buildNativeTitleComparator failed", it)
+    }.getOrNull()
 
     /** 模块配置优先；否则读取 ColorOS 原有类别（会经过本模块 hook 的 getRealEnumCategoryType）。 */
     private fun getEffectiveCategoryAlias(appInfo: Any, config: DrawerConfig): String? {
@@ -459,21 +548,10 @@ class HookEntry : XposedModule() {
         }.getOrNull()
     }
 
-    private fun resolveCategoryOrder(
-        alias: String?,
-        orderMap: Map<String, Int>,
-        configuredAliasOrder: Map<String, Int>,
-        maxNormalOrder: Int
-    ): Int {
+    private fun resolveCategoryOrder(alias: String?, orderMap: Map<String, Int>): Int {
         if (alias == null) return Int.MAX_VALUE
-
-        val savedOrder = orderMap[alias]
-        if (savedOrder != null && savedOrder < 200) return savedOrder
-
-        val customIndex = configuredAliasOrder[alias]
-        if (customIndex != null) return maxNormalOrder + 1 + customIndex
-
-        return savedOrder ?: 200
+        // 与系统 AppCategoryType.getCategoryFolderOrder(type) 完全一致：未记录时返回 200。
+        return orderMap[alias] ?: 200
     }
 
     // ------------------------------------------------------------------
@@ -539,6 +617,39 @@ class HookEntry : XposedModule() {
         }
 
         return result
+    }
+
+    /** 从分类项中提取当前显示顺序（仅 categoryFolder 项 viewType == 1，去重保序）。 */
+    private fun extractCategorySequence(items: List<*>): List<String> {
+        val result = ArrayList<String>()
+        for (item in items) {
+            if (item == null) continue
+            val viewType = runCatching {
+                findFieldInHierarchy(item.javaClass, "viewType")?.getInt(item)
+            }.getOrNull() ?: continue
+            if (viewType != 1) continue
+            val alias = runCatching {
+                findFieldInHierarchy(item.javaClass, "enumType")?.get(item) as? String
+            }.getOrNull() ?: continue
+            if (alias.isNotBlank() && alias !in result) result.add(alias)
+        }
+        return result
+    }
+
+    /**
+     * 当前抽屉分类顺序：优先用最近一次构建后的实际显示顺序（重排为紧凑序号）；
+     * 尚未构建过分类页时，若配置里已有记忆顺序则沿用记忆顺序，最后才退回桌面本地顺序。
+     */
+    private fun currentDrawerOrderMap(): Map<String, Int> {
+        val sequence = latestCategorySequence
+        if (sequence.isNotEmpty()) {
+            val map = LinkedHashMap<String, Int>(sequence.size)
+            sequence.forEachIndexed { index, alias -> map[alias] = index }
+            return map
+        }
+        val remembered = getConfig().categoryOrder
+        if (remembered.isNotEmpty()) return remembered
+        return getCurrentNativeOrderMap()
     }
 
     // ------------------------------------------------------------------
@@ -726,20 +837,6 @@ class HookEntry : XposedModule() {
 
     private fun isDebugLogEnabled(): Boolean = configProvider?.isDebugLogEnabled() ?: false
 
-    /** 兜底：onPackageReady 早于/晚于 Application.attach 时的两种时序都能拿到 Context。 */
-    private fun resolveLauncherContextFromActivityThread(): Context? = runCatching {
-        val activityThreadClass = Class.forName("android.app.ActivityThread")
-        val current = activityThreadClass.getDeclaredMethod("currentActivityThread").invoke(null)
-            ?: return@runCatching null
-        val app = runCatching {
-            activityThreadClass.getDeclaredMethod("getApplication").invoke(current) as? Application
-        }.getOrNull()
-        val ctx: Context? = app ?: runCatching {
-            activityThreadClass.getDeclaredMethod("getSystemContext").invoke(current) as? Context
-        }.getOrNull()
-        ctx?.createDeviceProtectedStorageContext()
-    }.getOrNull()
-
     /**
      * 注册「重启桌面」广播接收器。
      * 需要 launcher 自己的 Context；拿不到就安全跳过（不影响 Hook）。
@@ -764,6 +861,14 @@ class HookEntry : XposedModule() {
     private fun onLauncherContextReady(ctx: Context) {
         runCatching {
             registerRestartReceiver(ctx)
+
+            if (!categoryOrderReceiverRegistered) {
+                categoryOrderReceiverRegistered = XposedLauncherRestart.registerCategoryOrderRequest(
+                    context = ctx,
+                    log = ::log,
+                    orderProvider = ::currentDrawerOrderMap
+                )
+            }
 
             if (configProvider == null) {
                 val source = ProviderPrefsSource(

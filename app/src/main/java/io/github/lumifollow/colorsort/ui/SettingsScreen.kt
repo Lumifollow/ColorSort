@@ -23,7 +23,11 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.itos.coui.button.CouiButtonStyle
+import com.itos.coui.dialog.CouiDialogAction
 import com.itos.coui.dialog.CouiDialogDefaults
+import com.itos.coui.dialog.CouiDialogPlacement
+import com.itos.coui.dialog.Dialog
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.layout.CouiPageDefaults
 import com.itos.coui.layout.Group
@@ -38,8 +42,6 @@ import com.itos.coui.text.Text as CouiText
 import com.itos.coui.theme.CouiColor
 import com.itos.coui.theme.CouiTheme
 import io.github.lumifollow.colorsort.BuildConfig
-import io.github.lumifollow.colorsort.data.DrawerConfigCodec
-import io.github.lumifollow.colorsort.model.toDrawerConfig
 
 /**
  * 设置页：持久化开关 + 配置备份/诊断入口。
@@ -59,6 +61,8 @@ fun SettingsScreen(
     val colors = CouiPageDefaults.themeColors(dark)
     val overscroll = rememberCouiOverscrollEffect()
     val jsonSheetVisible = remember { mutableStateOf(false) }
+    var orderDialogVisible by remember { mutableStateOf(false) }
+    var resetDialogVisible by remember { mutableStateOf(false) }
     var pendingBackupJson by remember { mutableStateOf("") }
     val windowBackdrop = rememberCouiWindowBackdrop()
     val containerHeightDp = with(LocalDensity.current) {
@@ -126,16 +130,29 @@ fun SettingsScreen(
             }
         }
 
+        Group(title = "抽屉顺序") {
+            Column {
+                DrawerPreference(
+                    title = "记忆当前抽屉顺序",
+                    summary = if (state.categoryOrder.isNotEmpty()) {
+                        "已记忆 ${state.categoryOrder.size} 个分类顺序（只保留最新 1 份），重启桌面后沿用"
+                    } else {
+                        "把当前桌面抽屉的分类顺序记入配置，重启桌面后直接沿用"
+                    },
+                    value = if (state.categoryOrder.isNotEmpty()) "已记忆" else "未记忆",
+                    onClick = { orderDialogVisible = true },
+                    icon = { DrawerRowIcon(CouiIcons.Outlined.LayoutSpliced, blue) }
+                )
+            }
+        }
+
         Group(title = "配置") {
             Column {
                 DrawerPreference(
                     title = "备份配置",
-                    summary = "导出当前编辑态为 JSON 文档",
+                    summary = "导出分类配置与已记忆的抽屉顺序为 JSON 文档",
                     onClick = {
-                        pendingBackupJson = DrawerConfigCodec.encode(
-                            vm.editing.toList().toDrawerConfig(),
-                            pretty = true
-                        )
+                        pendingBackupJson = vm.buildBackupJson()
                         backupLauncher.launch("ColorSort-Config.json")
                     },
                     icon = { DrawerRowIcon(CouiIcons.Filled.CloudData, blue) }
@@ -175,8 +192,8 @@ fun SettingsScreen(
                 DrawerItemDivider()
                 DrawerPreference(
                     title = "恢复默认",
-                    summary = "清空自定义分类，保存并重启后生效",
-                    onClick = { vm.resetToDefault() },
+                    summary = "清空自定义分类与抽屉顺序记忆，保存并重启后生效",
+                    onClick = { resetDialogVisible = true },
                     titleColor = red,
                     icon = { DrawerRowIcon(CouiIcons.Filled.SettingDetail, red) }
                 )
@@ -194,6 +211,62 @@ fun SettingsScreen(
                 showChevron = false
             )
         }
+    }
+
+    // 「记忆当前抽屉顺序」：与 COUI 示例「三个操作」弹窗同结构（标题 + 说明 + 三个竖排操作）
+    if (orderDialogVisible) {
+        val (dialogBackdrop, dialogMaterial) = rememberDrawerDialogMaterial()
+        val rememberedCount = state.categoryOrder.size
+        Dialog(
+            onDismissRequest = { orderDialogVisible = false },
+            title = "记忆当前抽屉顺序",
+            message = if (rememberedCount > 0) {
+                "已记忆 $rememberedCount 个分类的顺序（只保留最新 1 份）。「记忆当前」会替换原有记忆为当前桌面顺序，「清除记忆」恢复使用桌面自身顺序。"
+            } else {
+                "记录当前桌面抽屉的分类顺序后，每次重启桌面都直接使用这份记录，不再重新刷新桌面顺序数据。再次记忆会替换原有记录。"
+            },
+            neutralAction = CouiDialogAction(
+                text = "清除记忆",
+                onClick = {
+                    orderDialogVisible = false
+                    vm.clearCategoryOrder()
+                },
+                enabled = rememberedCount > 0
+            ),
+            confirmAction = CouiDialogAction(
+                text = "记忆当前",
+                onClick = {
+                    orderDialogVisible = false
+                    vm.rememberCategoryOrder()
+                }
+            ),
+            dismissAction = CouiDialogAction("取消", { orderDialogVisible = false }),
+            placement = CouiDialogPlacement.Bottom,
+            material = dialogMaterial,
+            backdrop = dialogBackdrop
+        )
+    }
+
+    // 「恢复默认」居中确认窗
+    if (resetDialogVisible) {
+        val (dialogBackdrop, dialogMaterial) = rememberDrawerDialogMaterial()
+        Dialog(
+            onDismissRequest = { resetDialogVisible = false },
+            title = "恢复默认？",
+            message = "将清空自定义分类和已记忆的抽屉顺序，回到官方默认分类；确认后需再保存并重启桌面才会生效。",
+            placement = CouiDialogPlacement.Center,
+            confirmAction = CouiDialogAction(
+                text = "恢复默认",
+                onClick = {
+                    resetDialogVisible = false
+                    vm.resetToDefault()
+                },
+                style = CouiButtonStyle.Primary
+            ),
+            dismissAction = CouiDialogAction("取消", { resetDialogVisible = false }),
+            material = dialogMaterial,
+            backdrop = dialogBackdrop
+        )
     }
 
     // 半屏玻璃材质 BottomSheet，正文可滚动

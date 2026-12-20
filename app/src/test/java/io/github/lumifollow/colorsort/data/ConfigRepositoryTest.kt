@@ -254,4 +254,46 @@ class ConfigRepositoryTest {
 
         assertTrue(repository.config().isEmpty)
     }
+
+    @Test
+    fun 保存抽屉顺序只更新顺序并保留分类() {
+        val prefs = InMemoryPrefsSource(
+            mapOf(
+                PrefsContract.KEY_CONFIG_JSON to legacyJson,
+                PrefsContract.KEY_CONFIG_VERSION to 1L
+            )
+        )
+        val repository = repo(prefs, clock = { 300L })
+        val order = linkedMapOf("tools" to 0, "games" to 1)
+
+        val result = repository.saveCategoryOrder(order)
+
+        assertTrue(result.ok)
+        assertEquals(order, repository.config().categoryOrder)
+        assertEquals(listOf("tools"), repository.config().categories.map { it.alias })
+        assertEquals(order, DrawerConfigCodec.decodeConfig(prefs.getString(PrefsContract.KEY_CONFIG_JSON)).categoryOrder)
+
+        val cleared = repository.saveCategoryOrder(emptyMap())
+        assertTrue(cleared.ok)
+        assertTrue(repository.config().categoryOrder.isEmpty())
+        assertEquals(listOf("tools"), repository.config().categories.map { it.alias })
+    }
+
+    @Test
+    fun 再次记忆会整体替换旧顺序只保留一份() {
+        val prefs = InMemoryPrefsSource(
+            mapOf(
+                PrefsContract.KEY_CONFIG_JSON to legacyJson,
+                PrefsContract.KEY_CONFIG_VERSION to 1L
+            )
+        )
+        val repository = repo(prefs, clock = { 400L })
+
+        assertTrue(repository.saveCategoryOrder(linkedMapOf("tools" to 0, "games" to 1, "old_alias" to 2)).ok)
+        val replacement = linkedMapOf("games" to 0, "tools" to 1)
+        assertTrue(repository.saveCategoryOrder(replacement).ok)
+
+        assertEquals(replacement, repository.config().categoryOrder)
+        assertEquals(replacement, DrawerConfigCodec.decodeConfig(prefs.getString(PrefsContract.KEY_CONFIG_JSON)).categoryOrder)
+    }
 }
